@@ -6,6 +6,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-29
+
+### Security
+
+- Updated `zbus` and `zbus_macros` from `5.19.0` to `5.19.1` to address `RUSTSEC-2026-0724` / `GHSA-pw6x-mf6v-82h4` while keeping MSRV `1.88`.
+
+### Changed
+
+- Updated `rpassword` from `7.5.5` to `8.0.0` (#20), `libc` from `0.2.191` to `0.2.192`, `rustix` from `1.1.6` to `1.1.7`, and `thiserror`/`thiserror-impl` from `2.0.21` to `2.0.24` (#19); `errno` and `tempfile` remain on `windows-sys 0.61.2`.
+- Added the `aarch64-pc-windows-msvc` target to `deny.toml`.
+- Added a daily `06:00 UTC` scheduled CI run, switched `dtolnay/rust-toolchain@master` to `@stable`, and SHA-pinned `actions/checkout`, `Swatinem/rust-cache`, and `EmbarkStudios/cargo-deny-action`.
+
+### Fixed
+
+- Swapped the mislabeled ignore reasons for `RUSTSEC-2026-0370` (`zvariant`) and `RUSTSEC-2026-0371` (`zbus_names`) in `deny.toml`.
+- Replaced sleep-based lock races in `tests/auto_switch.rs` with channel synchronization (`HeldLock`).
+
 ## [0.1.6] - 2026-12-18
 
 ### Added
