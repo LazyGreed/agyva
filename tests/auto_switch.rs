@@ -707,6 +707,53 @@ fn auto_switch_activates_the_family_capable_account_not_the_overall_best() {
     );
 }
 
+struct HeldLock {
+    release_tx: Option<std::sync::mpsc::Sender<()>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        drop(self.release_tx.take());
+        if let Some(handle) = self.handle.take() {
+            let res = handle.join();
+            // Avoid double-panicking if unwinding from a failing assertion.
+            if !std::thread::panicking() {
+                res.expect("lock holder thread panicked");
+            }
+        }
+    }
+}
+
+/// Acquire `lock_path` on a background thread and keep it held until the
+/// returned guard is dropped (so callers never race a fixed sleep).
+fn hold_lock_until_dropped(lock_path: std::path::PathBuf) -> HeldLock {
+    use agyva::storage::lock::StateLock;
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let guard = StateLock::acquire(&lock_path, std::time::Duration::from_secs(5))
+            .expect("acquire test lock");
+        let _ = locked_tx.send(());
+        // Wait until `HeldLock` drops `release_tx`; timeout guards against leaks.
+        let _ = release_rx.recv_timeout(std::time::Duration::from_secs(30));
+        drop(guard);
+    });
+    let mut held = HeldLock {
+        release_tx: Some(release_tx),
+        handle: Some(handle),
+    };
+    if let Err(err) = locked_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+        drop(held.release_tx.take());
+        if let Some(h) = held.handle.take() {
+            h.join().expect("lock holder thread panicked");
+        }
+        panic!("lock holder failed to acquire lock before timeout: {err}");
+    }
+    held
+}
+
 /// The under-lock hold paths must keep their decision when the history lock
 /// is contended: the operator needs "cooldown re-check failed" (or "disabled
 /// while preparing"), not "another agyva is running". A manual switch lands
@@ -714,8 +761,6 @@ fn auto_switch_activates_the_family_capable_account_not_the_overall_best() {
 /// to catch.
 #[test]
 fn hold_survives_history_lock_contention() {
-    use agyva::storage::lock::StateLock;
-
     let rig = Rig::new();
     // bob is added last, so bob is ACTIVE; alice is the healthy candidate.
     rig.add_all(&[ALICE, BOB]);
@@ -739,19 +784,13 @@ fn hold_survives_history_lock_contention() {
     let _ = note_switch(&app.dirs, now, false);
 
     let history = RouteHistory::new(&app.dirs);
-    let lock_path = app.dirs.state.join("route-history.lock");
-    let held = std::thread::spawn(move || {
-        let guard = StateLock::acquire(&lock_path, std::time::Duration::from_millis(500)).ok();
-        std::thread::sleep(std::time::Duration::from_millis(3500));
-        drop(guard);
-    });
-    std::thread::sleep(std::time::Duration::from_millis(150));
+    let held = hold_lock_until_dropped(app.dirs.state.join("route-history.lock"));
     let started = std::time::Instant::now();
     let out = app
         .auto_switch_for("work", &plan, None, true, &history, now)
         .unwrap();
     let waited = started.elapsed();
-    let _ = held.join();
+    drop(held);
     assert!(out.is_none(), "a hold is not a switch");
     assert_eq!(rig.live_id(), Some(id_of(BOB)), "no switch happened");
     assert!(
@@ -1046,8 +1085,6 @@ fn monitor_transient_refresh_failure_sets_failure_and_auto_error_backs_off() {
 
 #[test]
 fn route_apply_committed_switch_warns_instead_of_failing_when_history_locked() {
-    use agyva::storage::lock::StateLock;
-
     let rig = Rig::new();
     rig.add_all(&[ALICE, BOB]);
     let app = rig.app();
@@ -1061,18 +1098,12 @@ fn route_apply_committed_switch_warns_instead_of_failing_when_history_locked() {
     .unwrap();
 
     let history = RouteHistory::new(&app.dirs);
-    let lock_path = app.dirs.state.join("route-history.lock");
-    let held = std::thread::spawn(move || {
-        let guard = StateLock::acquire(&lock_path, std::time::Duration::from_millis(500)).ok();
-        std::thread::sleep(std::time::Duration::from_millis(3500));
-        drop(guard);
-    });
-    std::thread::sleep(std::time::Duration::from_millis(150));
+    let held = hold_lock_until_dropped(app.dirs.state.join("route-history.lock"));
 
     let out = app
         .route_apply("work", None, false, true, &history, now)
         .expect("committed switch must return Ok even if history write fails");
-    let _ = held.join();
+    drop(held);
     assert_eq!(out.alias, "alice");
     assert_eq!(rig.live_id(), Some(id_of(ALICE)));
     assert!(
